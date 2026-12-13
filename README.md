@@ -1,0 +1,119 @@
+# 32x32 LED Matrix Projects
+
+A collection of standalone animations for a homemade 32x32 RGB LED display: four LED panels stitched
+into one square, driven by an Arduino Mega 2560 using [FastLED](https://github.com/FastLED/FastLED).
+
+## Hardware
+
+- **Board:** Arduino Mega 2560 Rev3 (ATmega2560, 16 MHz, 256 KB flash, **8 KB RAM**)
+- **Display:** 1024 WS2812-style ("NEOPIXEL") LEDs in a 32x32 grid, with data on pin 2
+
+## Repository layout
+
+The folder is laid out as an Arduino sketchbook. Point the Arduino IDE's sketchbook location at it
+(Settings → Sketchbook location) so the sketches can find the shared code in `libraries/`.
+
+| Folder | What it is |
+|---|---|
+| `conways_game_of_life/` | Conway's Game of Life with a scrolling rainbow; restarts once the board settles into a cycle |
+| `marquee_with_subpixel_rendering/` | Two colored bars sliding past each other with smooth, fractional-pixel motion |
+| `meteor_shower/` | Meteor animation adapted from Chemdoc77 / Jon Burroughs (marked as a work in progress) |
+| `moving_image_arlo/`, `moving_image_procore/`, `moving_image_arlo_and_procore/` | 16x16 images bouncing around the screen |
+| `moving_image_qbert/` | Two-frame Q\*bert animation drifting around the screen |
+| `rainbow_with_beats/` | Rainbow whose offset pulses to two sine-wave beats |
+| `sweeping_glitter/` | A colored dot sweeping back and forth with fading trails |
+| `three_spinning_spotlights/` | Red, green, and blue spotlights orbiting and blending |
+| `libraries/config/` | `config.h`, which defines `NUM_LEDS` (1024) for every sketch and library |
+| `libraries/CustomCRGBArray/` | Maps (x, y) pixel positions to the panel's wiring order (see below) |
+| `libraries/images_*/` | Image data for the `moving_image_*` sketches, stored in flash with `PROGMEM` |
+| `libraries/FastLED/` | Vendored copy of FastLED 3.10.1 |
+| `test/` | Host-side tests and a command-line compiler setup (see [Testing](#testing)) |
+
+## Pixel addressing: `CustomCRGBArray`
+
+The panel's LEDs aren't wired in reading order, so sketches use `CustomCRGBArray<NUM_LEDS>`
+instead of FastLED's `CRGBArray`. Its `[]` operator takes the logical index `x + y * 32` and
+translates it to the LED's position along the strip:
+
+```cpp
+CustomCRGBArray<NUM_LEDS> leds;
+leds[x + y * 32] = CRGB::Red;
+```
+
+The strip is wired as two 16-column serpentines. LEDs 0–511 snake through the right half from row 0
+down to row 31, and LEDs 512–1023 snake back up through the left half. In both halves, even rows run
+right to left. The mapping is a short formula in `CustomCRGBArray.h`. It replaced an earlier
+1024-entry lookup table, which is kept as a test fixture in `test/host/fixtures/panel_wiring.h`.
+
+Only `[]` is remapped. FastLED functions that take the whole array, such as `fill_rainbow`,
+`fill_solid`, and `fadeToBlackBy`, still see the LEDs in wiring order. That's fine for whole-screen
+effects but not for anything positional.
+
+## Working within 8 KB of RAM
+
+The LED buffer alone takes 3 KB (1024 LEDs × 3 bytes), so RAM runs out long before flash does. A
+few things worth knowing on the Mega:
+
+- **`const` arrays still live in RAM** unless marked `PROGMEM` and read back with
+  `pgm_read_byte` / `pgm_read_word` / `pgm_read_dword`. The image libraries do this.
+- **`int` is 16 bits**, so it can't hold a packed row of 32 pixels. Use `uint32_t`.
+- The "Global variables" figure the compiler reports doesn't include stack usage. Large local
+  arrays take that space at runtime, so leave headroom.
+
+## Conway's Game of Life
+
+Each run starts from a random board (50% alive). It ends 125 generations after the board starts
+repeating itself, or after 2000 generations if it never settles into a cycle short enough to
+detect. Cells beyond the edges count as dead, so gliders crash into the walls instead of wrapping.
+
+- **Board storage:** one bit per cell, stored as a `uint32_t` per row (128 bytes total). Each new
+  generation is computed a whole row at a time using bitwise addition, in place, with no second
+  copy of the board.
+- **Cycle detection:** each generation is reduced to a 4-byte hash and compared against the
+  previous 64 generations. This catches any cycle with a period of up to 64, at exactly the
+  generation where it first repeats. In testing, the longest period that showed up from random
+  starting boards was 14. Two different boards sharing a hash is about a 1-in-4-billion chance
+  per comparison, and the worst outcome is a run ending a little early.
+- **Tuning knobs:** the constants at the top of the sketch (`MAX_GENERATIONS`,
+  `SHOWCASE_GENERATIONS`, `HISTORY_LENGTH`, `FRAMES_PER_GENERATION`, `COLOR_SCROLL_MS`).
+- **Random seed:** taken from noise on analog pin A0, which should be left unconnected.
+
+## Testing
+
+Everything under `test/` runs from the command line. None of it needs the Arduino IDE or the
+hardware.
+
+```sh
+test/run_all.sh             # host tests, then compile every sketch
+test/run_host_tests.sh      # host tests only (or name one: test/run_host_tests.sh conways_game_of_life)
+test/compile_sketches.sh    # compile every sketch for the Mega (or name specific sketch folders)
+```
+
+### Compiling for the Mega
+
+`test/compile_sketches.sh` compiles each sketch for the Mega 2560 against this repo's `libraries/`
+folder. It reports flash and RAM usage, plus any compiler warnings from this repo's own code.
+Warnings from FastLED and the Arduino core are filtered out. To target a different board, set
+`FQBN`, e.g. `FQBN=arduino:avr:uno`.
+
+On first run, it calls `test/setup_arduino_cli.sh`. That downloads pinned versions of arduino-cli
+(1.6.0) and the Arduino AVR core (1.8.8) into `test/.toolchain/`, about 420 MB. This setup is
+isolated from any Arduino IDE install and works on macOS and Linux. `test/.toolchain/` and the
+build output in `test/.build/` are git-ignored.
+
+### Host tests
+
+The tests in `test/host/*_test.cpp` compile the real sketch and library code with your computer's
+C++ compiler, so logic can be checked in seconds without uploading anything.
+
+- `test/host/stubs/` holds minimal stand-ins for `FastLED.h` and `Arduino.h`. They record what
+  the code does (for example, which LED was set to which color) instead of driving hardware. They
+  only cover what the current tests need, so add to them as you test more sketches.
+- `test/host/test_helpers.h` provides `CHECK(condition, "message", ...)` and `finishTests()`.
+- `custom_crgb_array_test.cpp` checks the pixel mapping against the original wiring table.
+- `conways_game_of_life_test.cpp` checks the Game of Life against a simple cell-by-cell reference
+  implementation. It also checks that cycles in known patterns and in 1000 random boards are caught
+  at the exact generation they begin.
+
+To test another sketch, create `test/host/<sketch>_test.cpp`, `#include "<sketch>/<sketch>.ino"`,
+and call its functions directly. The runner picks up any `*_test.cpp` file automatically.
