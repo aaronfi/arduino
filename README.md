@@ -22,6 +22,7 @@ The folder is laid out as an Arduino sketchbook. Point the Arduino IDE's sketchb
 | `moving_image_qbert/` | Two-frame Q\*bert animation drifting around the screen |
 | `rainbow_with_beats/` | Rainbow whose offset pulses to two sine-wave beats |
 | `sweeping_glitter/` | A colored dot sweeping back and forth with fading trails |
+| `tetris/` | A computer player plays Tetris, speeding up until the stack overflows, then starts over |
 | `three_spinning_spotlights/` | Red, green, and blue spotlights orbiting and blending |
 | `libraries/config/` | `config.h`, which defines `NUM_LEDS` (1024) for every sketch and library |
 | `libraries/CustomCRGBArray/` | Maps (x, y) pixel positions to the panel's wiring order (see below) |
@@ -78,6 +79,35 @@ detect. Cells beyond the edges count as dead, so gliders crash into the walls in
   `SHOWCASE_GENERATIONS`, `HISTORY_LENGTH`, `FRAMES_PER_GENERATION`, `COLOR_SCROLL_MS`).
 - **Random seed:** taken from noise on analog pin A0, which should be left unconnected.
 
+## Tetris
+
+A computer player plays a standard game of Tetris, as a showcase. It builds the stack up to about
+half the well's height and clears it four rows at a time. Every 10 rows cleared, the level goes up
+and pieces fall faster. Eventually the player can't keep up, the stack overflows, and after a few
+seconds a new game starts. A game usually lasts 3 to 5 minutes.
+
+- **Layout:** the well is the standard 10 columns wide but 15 rows tall, with each block drawn as
+  2x2 pixels, inside a one-pixel wall. New pieces appear just above the well and slide into view.
+  The side panel shows the next piece, the level number, and a meter of rows cleared toward the
+  next level. The walls change color with each level.
+- **Eye candy:** a dim outline shows where the falling piece will land. Pieces glide down half a
+  block at a time and flash as they lock. Full rows blink and then vanish from the middle outward.
+  Clearing four rows at once sends a rainbow around the walls.
+- **The player:** it scores every placement it can reach using Pierre Dellacherie's well-known
+  board features (holes, bumpiness, wells), adapted to keep the rightmost column open for an I
+  piece. It also looks one piece ahead, at the piece in the preview. Before committing, it plays
+  out its own moves tick by tick against gravity, so it never heads for a spot it can't reach.
+  Its reaction time and move rate are fixed, which is why the rising speed eventually beats it. A
+  little randomness in its judgment, plus an occasional second-best choice, keeps it from
+  playing the same way every time.
+- **Tuning knobs:** the constants at the top of the sketch, including the speed table
+  (`GRAVITY_TICKS`), the player's reflexes (`THINK_TICKS`, `MOVE_TICKS`), how fallible it is
+  (`JUDGMENT_NOISE`, `BLUNDER_PERCENT`), its strategy weights, and the animation timings. After
+  changing any of them, run `test/run_host_tests.sh tetris`. It simulates 200 full games in a
+  couple of seconds and prints how long they last, which levels they reach, and how often rows are
+  cleared four at a time.
+- **Random seed:** taken from noise on analog pin A0, which should be left unconnected.
+
 ## Testing
 
 Everything under `test/` runs from the command line. None of it needs the Arduino IDE or the
@@ -114,6 +144,11 @@ C++ compiler, so logic can be checked in seconds without uploading anything.
 - `conways_game_of_life_test.cpp` checks the Game of Life against a simple cell-by-cell reference
   implementation. It also checks that cycles in known patterns and in 1000 random boards are caught
   at the exact generation they begin.
+- `tetris_test.cpp` checks the pieces, collisions, row clearing, and drawing. It also checks that
+  the player never reverses direction or over-rotates a piece, and that its quick landing
+  prediction matches a full tick-by-tick simulation. It then plays 200 games and checks that they
+  last a reasonable time, rarely end in the slow early levels, and mostly clear four rows at a
+  time from a half-full well.
 
 To test another sketch, create `test/host/<sketch>_test.cpp`, `#include "<sketch>/<sketch>.ino"`,
 and call its functions directly. The runner picks up any `*_test.cpp` file automatically.
