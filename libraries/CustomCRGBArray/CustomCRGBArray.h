@@ -16,17 +16,17 @@ public:
         return CRGBArray<SIZE>::operator[](physicalIndex(n));
     }
 
-    // The panel is wired as two 16-column serpentines. LEDs 0-511 snake through the right half
-    // from row 0 down to row 31; LEDs 512-1023 snake back up through the left half. In both
-    // halves, even rows run right to left.
+    // The panel is wired as two 16-column serpentines, starting at the bottom-left corner. LEDs
+    // 0-511 snake through the left half from row 31 up to row 0; LEDs 512-1023 snake back down
+    // through the right half. In both halves, even rows run right to left.
     static uint16_t physicalIndex(uint16_t n) {
         uint8_t x = n % 32;
         uint8_t y = n / 32;
         uint8_t alongRow = (y % 2 == 0) ? 15 - x % 16 : x % 16;
-        if (x >= 16) {
-            return y * 16 + alongRow;
+        if (x < 16) {
+            return (31 - y) * 16 + alongRow;
         }
-        return 512 + (31 - y) * 16 + alongRow;
+        return 512 + y * 16 + alongRow;
     }
 };
 

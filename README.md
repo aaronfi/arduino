@@ -41,10 +41,12 @@ CustomCRGBArray<NUM_LEDS> leds;
 leds[x + y * 32] = CRGB::Red;
 ```
 
-The strip is wired as two 16-column serpentines. LEDs 0–511 snake through the right half from row 0
-down to row 31, and LEDs 512–1023 snake back up through the left half. In both halves, even rows run
-right to left. The mapping is a short formula in `CustomCRGBArray.h`. It replaced an earlier
-1024-entry lookup table, which is kept as a test fixture in `test/host/fixtures/panel_wiring.h`.
+The strip is wired as two 16-column serpentines, starting at the bottom-left corner. LEDs 0–511
+snake through the left half from row 31 up to row 0, and LEDs 512–1023 snake back down through the
+right half. In both halves, even rows run right to left. Row 0 is the top of the display. The
+mapping is a short formula in `CustomCRGBArray.h`. It replaced an earlier 1024-entry lookup table,
+which had the display upside down (rotated 180°). That table is kept as a test fixture in
+`test/host/fixtures/panel_wiring.h`.
 
 Only `[]` is remapped. FastLED functions that take the whole array, such as `fill_rainbow`,
 `fill_solid`, and `fadeToBlackBy`, still see the LEDs in wiring order. That's fine for whole-screen

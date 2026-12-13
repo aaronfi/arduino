@@ -1,6 +1,7 @@
 // The panel's original logical-to-physical lookup table (libraries/CustomCRGBArray/CustomCRGBArray.cpp
-// as of commit 996a9ab), kept as the ground truth for how the panel is wired.
-// expectedPhysicalIndex[x + y * 32] is the position along the LED strip of pixel (x, y).
+// as of commit 996a9ab), kept as the ground truth for how the panel is wired. It has the panel
+// upside down relative to how it's mounted: expectedPhysicalIndex[x + y * 32] is the position
+// along the LED strip of the pixel that actually appears at (31 - x, 31 - y).
 #pragma once
 
 const int expectedPhysicalIndex[1024] = {
