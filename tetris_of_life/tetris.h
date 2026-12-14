@@ -10,7 +10,7 @@ namespace tetris {
 
 const uint8_t TICK_MS = 10;
 const uint8_t BRIGHTNESS = 5;
-const uint8_t LINES_PER_LEVEL = 4;  // sets the game's length (about 2 minutes), since the player can only keep up through level 15 or so
+const uint8_t LINES_PER_LEVEL = 4;  // the player gets sloppier each level, so this sets the game's length (about 50 seconds)
 
 // Ticks for gravity to pull the piece down one row, starting at level 1. Levels past the end of
 // the table keep its last entry.
@@ -23,32 +23,25 @@ const uint8_t THINK_TICKS = 15;      // pause after a piece appears, before its 
 const uint8_t MOVE_TICKS = 7;        // between rotations and sideways steps
 const uint8_t SOFT_DROP_TICKS = 3;   // per row, once the piece is lined up
 
-// The computer player's judgment: it scores every placement it can reach (higher is better).
-// It stacks up the left nine columns and keeps the rightmost one open for an I piece, aiming to
-// clear four rows at a time, unless the stack gets dangerously high.
+// The computer player's judgment: it scores every placement it can reach (higher is better),
+// clearing rows whenever it can. Now and then it gets careless instead, and drops the piece
+// wherever it leaves the most holes, so the final stack is full of gaps for Life to work with.
 const uint8_t JUDGMENT_NOISE = 40;    // random fuzz added to each placement's score
-const uint8_t BLUNDER_PERCENT = 2;   // chance of taking the second-best placement instead
+const uint8_t SLOPPY_PERCENT_START = 0;     // chance at level 1 of a careless placement...
+const uint8_t SLOPPY_PERCENT_PER_LEVEL = 6; // ...rising with each level
 const uint8_t SHORTLIST_SIZE = 4;    // how many placements get a second look, considering the next piece
-const uint8_t PATIENT_HEIGHT = 6;    // stack height (in rows) up to which it holds out for four-row clears
-const uint8_t DANGER_HEIGHT = 11;    // stack height where clearing any rows takes priority
 const int16_t W_LANDING_HEIGHT = 45; // per row above the floor where the piece's bottom lands
+const int16_t W_LINE_CLEARED = 34;
 const int16_t W_ROW_TRANSITION = 32;
 const int16_t W_COL_TRANSITION = 93;
 const int16_t W_HOLE = 79;           // per empty cell with a block somewhere above it
 const int16_t W_WELL_DEPTH = 34;     // per unit of cumulative well depth
-const int16_t W_WELL_FILLED = 150;   // per block in the I-piece well
-const int16_t W_TETRIS = 800;        // for clearing four rows at once
-const int16_t W_SURVIVAL_LINE = 150; // per row cleared, while in danger
-const int16_t W_WASTED_LINE = 250;   // per row cleared fewer than four at a time; tapers off to nothing
-                                     // as the stack rises from PATIENT_HEIGHT to DANGER_HEIGHT
 const int16_t W_TOPPED_OUT = 10000;  // for blocking the spot where new pieces appear
 
 // Animation lengths.
 const uint8_t LOCK_FLASH_TICKS = 10;      // a piece glows briefly as it locks into place
 const uint8_t CLEAR_FLASH_TICKS = 24;     // full rows blink...
 const uint8_t CLEAR_WIPE_STEP_TICKS = 5;  // ...then vanish from the middle outward, a column pair per step
-const uint8_t CELEBRATE_TICKS = 150;      // the walls go rainbow after a four-row clear
-const uint8_t LEVEL_FLASH_TICKS = 100;    // the level number blinks after it goes up
 const uint8_t GAME_OVER_BLINK_TICKS = 100;  // when the stack overflows, it blinks...
 const uint8_t GAME_OVER_HOLD_TICKS = 150;   // ...then holds still for a moment, and the game is over
 
@@ -64,8 +57,7 @@ const uint8_t COLS = 10;
 const uint8_t VISIBLE_ROWS = 15;
 const uint8_t HIDDEN_ROWS = 2;  // above the visible well; new pieces appear here and slide into view
 const uint8_t ROWS = HIDDEN_ROWS + VISIBLE_ROWS;
-const uint8_t SPAWN_ROW = 0;        // where the top of each new piece appears
-const uint8_t WELL_COL = COLS - 1;  // the column the player keeps open for I pieces
+const uint8_t SPAWN_ROW = 0;  // where the top of each new piece appears
 
 const uint8_t CELL = 2;  // each block is 2x2 pixels
 const uint8_t FIELD_LEFT = 1;                          // pixel x of column 0, inside the left wall
@@ -149,8 +141,7 @@ uint8_t level;
 uint16_t lines;
 uint8_t gravityTicks;
 uint32_t clearingRows;  // bit r is set for each full row being cleared
-uint16_t animationTicks;
-uint8_t lockFlashLeft, celebrateLeft, levelFlashLeft;
+uint8_t lockFlashLeft;
 
 const uint16_t CLEAR_TICKS = CLEAR_FLASH_TICKS + (COLS / 2) * CLEAR_WIPE_STEP_TICKS;
 const uint16_t GAME_OVER_TICKS = GAME_OVER_BLINK_TICKS + GAME_OVER_HOLD_TICKS;
@@ -290,16 +281,6 @@ bool stepFalling(Falling &f)
     return false;
 }
 
-uint8_t stackHeight()
-{
-    for (uint8_t r = 0; r < ROWS; r++) {
-        if (field[r] != EMPTY_ROW) {
-            return ROWS - r;
-        }
-    }
-    return 0;
-}
-
 // Finds the topmost block in each column: its row, or ROWS if the column is empty.
 void findSurface(const uint16_t *board, uint8_t *surface)
 {
@@ -344,12 +325,29 @@ uint8_t popcount16(uint16_t bits)
     return NIBBLE_BITS[bits & 0xF] + NIBBLE_BITS[(bits >> 4) & 0xF] + NIBBLE_BITS[(bits >> 8) & 0xF] + NIBBLE_BITS[bits >> 12];
 }
 
+// Empty cells with a block somewhere above them.
+uint8_t countHoles(const uint16_t *board)
+{
+    uint8_t holes = 0;
+    uint16_t covered = 0;
+    for (uint8_t r = 0; r < ROWS; r++) {
+        holes += popcount16(covered & ~board[r]);
+        covered |= board[r];
+    }
+    return holes;
+}
+
+bool blocksSpawn(const uint16_t *board)
+{
+    const uint16_t spawnArea = 0xF << (spawnX(0) + WALL_BITS);  // the four columns where an I piece appears
+    return (board[SPAWN_ROW] | board[SPAWN_ROW + 1]) & spawnArea;
+}
+
 // Scores the shape of the stack; higher is better. These are Pierre Dellacherie's features for
-// evaluating a Tetris board, adapted to keep the I-piece well open.
-int32_t scoreShape(const uint16_t *board, uint8_t stack)
+// evaluating a Tetris board.
+int32_t scoreShape(const uint16_t *board)
 {
     const uint16_t INSIDE = (uint16_t)~EMPTY_ROW;
-    const uint16_t WELL_BIT = 1 << (WELL_COL + WALL_BITS);
 
     // Empty rows above the stack add nothing but their two transitions, one by each wall.
     uint8_t top = 0;
@@ -363,8 +361,7 @@ int32_t scoreShape(const uint16_t *board, uint8_t stack)
     } else if (top > 0) {
         colTransitions = popcount16(board[top] & INSIDE);
     }
-    uint8_t holes = 0;       // empty cells with a block somewhere above
-    uint8_t wellBlocks = 0;  // blocks in the I-piece well
+    uint8_t holes = 0;  // empty cells with a block somewhere above
     uint16_t covered = 0;
     for (uint8_t r = top; r < ROWS; r++) {
         uint16_t row = board[r];
@@ -373,17 +370,15 @@ int32_t scoreShape(const uint16_t *board, uint8_t stack)
         colTransitions += popcount16((row ^ below) & INSIDE);
         holes += popcount16(covered & ~row & INSIDE);
         covered |= row;
-        wellBlocks += (row & WELL_BIT) != 0;
     }
 
-    // Cumulative well depth: a gap two deep counts 1 + 2, three deep 1 + 2 + 3, and so on. Next to
-    // the I-piece well, a gap counts as walled in on that side.
+    // Cumulative well depth: a gap two deep counts 1 + 2, three deep 1 + 2 + 3, and so on.
     uint8_t surface[COLS];
     findSurface(board, surface);
     uint16_t wellSums = 0;
-    for (uint8_t c = 0; c < WELL_COL; c++) {
+    for (uint8_t c = 0; c < COLS; c++) {
         uint8_t left = c == 0 ? 0 : surface[c - 1];
-        uint8_t right = c + 1 == WELL_COL ? 0 : surface[c + 1];
+        uint8_t right = c + 1 == COLS ? 0 : surface[c + 1];
         uint8_t higher = left > right ? left : right;
         if (surface[c] > higher) {
             uint8_t depth = surface[c] - higher;
@@ -393,11 +388,7 @@ int32_t scoreShape(const uint16_t *board, uint8_t stack)
 
     int32_t score = -(int32_t)rowTransitions * W_ROW_TRANSITION - (int32_t)colTransitions * W_COL_TRANSITION
                     - (int32_t)holes * W_HOLE - (int32_t)wellSums * W_WELL_DEPTH;
-    if (stack < DANGER_HEIGHT) {
-        score -= wellBlocks * W_WELL_FILLED;
-    }
-    const uint16_t spawnArea = 0xF << (spawnX(0) + WALL_BITS);  // the four columns where an I piece appears
-    if ((board[SPAWN_ROW] | board[SPAWN_ROW + 1]) & spawnArea) {
+    if (blocksSpawn(board)) {
         score -= W_TOPPED_OUT;
     }
     return score;
@@ -405,7 +396,7 @@ int32_t scoreShape(const uint16_t *board, uint8_t stack)
 
 // Locks a piece into `board` and clears any full rows. Returns the score for the placement
 // itself: how high the piece landed, and the rows it cleared.
-int32_t placeAndScore(uint16_t *board, uint8_t type, uint8_t rot, int8_t x, int8_t y, uint8_t stack)
+int32_t placeAndScore(uint16_t *board, uint8_t type, uint8_t rot, int8_t x, int8_t y)
 {
     uint8_t landingHeight = 0;
     uint16_t shape = shapes[type][rot];
@@ -427,20 +418,11 @@ int32_t placeAndScore(uint16_t *board, uint8_t type, uint8_t rot, int8_t x, int8
         board[row] = EMPTY_ROW;
     }
 
-    int32_t score = -(int32_t)landingHeight * W_LANDING_HEIGHT;
-    if (linesCleared == 4) {
-        score += W_TETRIS;
-    } else if (stack >= DANGER_HEIGHT) {
-        score += linesCleared * W_SURVIVAL_LINE;
-    } else {
-        uint8_t patience = stack <= PATIENT_HEIGHT ? DANGER_HEIGHT - PATIENT_HEIGHT : DANGER_HEIGHT - stack;
-        score -= (int32_t)linesCleared * W_WASTED_LINE * patience / (DANGER_HEIGHT - PATIENT_HEIGHT);
-    }
-    return score;
+    return -(int32_t)landingHeight * W_LANDING_HEIGHT + (int32_t)linesCleared * W_LINE_CLEARED;
 }
 
 // The best score for dropping this piece straight down from the top, in any column and rotation.
-int32_t bestDrop(const uint16_t *board, uint8_t type, uint8_t stack)
+int32_t bestDrop(const uint16_t *board, uint8_t type)
 {
     int32_t best = -2L * W_TOPPED_OUT;
     uint8_t surface[COLS];
@@ -457,8 +439,8 @@ int32_t bestDrop(const uint16_t *board, uint8_t type, uint8_t stack)
                 continue;
             }
             memcpy(after, board, sizeof after);
-            int32_t score = placeAndScore(after, type, rot, x, y, stack);
-            score += scoreShape(after, stack);
+            int32_t score = placeAndScore(after, type, rot, x, y);
+            score += scoreShape(after);
             if (score > best) {
                 best = score;
             }
@@ -521,9 +503,12 @@ void planMove(Falling &f)
     Candidate shortlist[SHORTLIST_SIZE];  // best first
     uint8_t listed = 0;
     uint16_t board[ROWS];
-    uint8_t stack = stackHeight();
     uint8_t surface[COLS];
     findSurface(field, surface);
+    uint8_t holesBefore = countHoles(field);
+    Falling sloppyPick;  // a placement leaving the most new holes, without blocking the spawn area
+    int16_t sloppiest = 0;
+    uint8_t sloppyTies = 0;
 
     uint8_t rotations = BOX_SIZE[f.type] == 2 ? 1 : 4;
     for (uint8_t i = 0; i < rotations; i++) {
@@ -549,8 +534,16 @@ void planMove(Falling &f)
             seen[seenCount++] = key;
 
             memcpy(board, field, sizeof board);
-            int32_t score = placeAndScore(board, trial.type, trial.rot, trial.x, trial.y, stack);
-            score += scoreShape(board, stack);
+            int32_t score = placeAndScore(board, trial.type, trial.rot, trial.x, trial.y);
+            int16_t newHoles = blocksSpawn(board) ? 0 : countHoles(board) - holesBefore;
+            if (newHoles > sloppiest) {
+                sloppiest = newHoles;
+                sloppyTies = 0;
+            }
+            if (newHoles > 0 && newHoles == sloppiest && random(++sloppyTies) == 0) {
+                sloppyPick = trial;  // each of the tied placements ends up equally likely
+            }
+            score += scoreShape(board);
             if (listed == SHORTLIST_SIZE && score <= shortlist[SHORTLIST_SIZE - 1].score) {
                 continue;
             }
@@ -564,26 +557,26 @@ void planMove(Falling &f)
         }
     }
 
-    uint8_t best = 0, second = 0;
-    int32_t bestScore = 0, secondScore = 0;
+    if (sloppiest > 0 && random(100) < SLOPPY_PERCENT_START + (level - 1) * SLOPPY_PERCENT_PER_LEVEL) {
+        f.targetRot = sloppyPick.targetRot;
+        f.targetX = sloppyPick.targetX;
+        return;
+    }
+
+    uint8_t best = 0;
+    int32_t bestScore = 0;
     for (uint8_t i = 0; i < listed; i++) {
         memcpy(board, field, sizeof board);
         const Falling &move = shortlist[i].move;
-        int32_t score = placeAndScore(board, move.type, move.rot, move.x, move.y, stack);
-        score += bestDrop(board, nextType, stack) + random(JUDGMENT_NOISE);
+        int32_t score = placeAndScore(board, move.type, move.rot, move.x, move.y);
+        score += bestDrop(board, nextType) + random(JUDGMENT_NOISE);
         if (i == 0 || score > bestScore) {
-            second = best;
-            secondScore = bestScore;
             best = i;
             bestScore = score;
-        } else if (i == 1 || score > secondScore) {
-            second = i;
-            secondScore = score;
         }
     }
-    const Falling &choice = shortlist[random(100) < BLUNDER_PERCENT ? second : best].move;
-    f.targetRot = choice.targetRot;
-    f.targetX = choice.targetX;
+    f.targetRot = shortlist[best].move.targetRot;
+    f.targetX = shortlist[best].move.targetX;
 }
 
 uint8_t drawFromBag()
@@ -628,18 +621,13 @@ void setLevel(uint8_t newLevel)
 bool startClearingFullRows()
 {
     clearingRows = 0;
-    uint8_t full = 0;
     for (uint8_t r = 0; r < ROWS; r++) {
         if (field[r] == FULL_ROW) {
             clearingRows |= 1UL << r;
-            full++;
         }
     }
-    if (full == 0) {
+    if (clearingRows == 0) {
         return false;
-    }
-    if (full == 4) {
-        celebrateLeft = CELEBRATE_TICKS;
     }
     state = CLEARING;
     stateTicks = 0;
@@ -660,7 +648,7 @@ void newGame()
     setLevel(1);
     bagLeft = 0;
     nextType = drawFromBag();
-    lockFlashLeft = celebrateLeft = levelFlashLeft = 0;
+    lockFlashLeft = 0;
     clearingRows = 0;
     state = PLAYING;
     stateTicks = 0;
@@ -730,7 +718,6 @@ void finishClearing()
     uint8_t newLevel = 1 + lines / LINES_PER_LEVEL;
     if (newLevel > level) {
         setLevel(newLevel);
-        levelFlashLeft = LEVEL_FLASH_TICKS;
     }
     state = PLAYING;
     stateTicks = 0;
@@ -739,10 +726,7 @@ void finishClearing()
 
 void tick()
 {
-    animationTicks++;
     if (lockFlashLeft > 0) lockFlashLeft--;
-    if (celebrateLeft > 0) celebrateLeft--;
-    if (levelFlashLeft > 0) levelFlashLeft--;
     stateTicks++;
 
     switch (state) {
@@ -819,27 +803,15 @@ void drawPiece(const Falling &f, int8_t y, CRGB color, int8_t yShift = 0)
     }
 }
 
-// While celebrating, a rainbow runs along the wall: down the left side, across the floor, and up
-// the right side. `distance` is how far along the wall the pixel is.
-CRGB wallColor(uint8_t distance)
-{
-    if (celebrateLeft) {
-        return ColorFromPalette(RainbowColors_p, distance * 8 - animationTicks * 6, 255);
-    }
-    return scaled(levelColor(), WALL_SCALE);
-}
-
 void drawWalls()
 {
-    uint8_t distance = 0;
+    CRGB color = scaled(levelColor(), WALL_SCALE);
     for (int8_t y = 0; y <= FIELD_BOTTOM; y++) {
-        setPixel(0, y, wallColor(distance++));
+        setPixel(0, y, color);
+        setPixel(FIELD_RIGHT, y, color);
     }
     for (uint8_t x = 1; x < FIELD_RIGHT; x++) {
-        setPixel(x, FIELD_BOTTOM, wallColor(distance++));
-    }
-    for (int8_t y = FIELD_BOTTOM; y >= 0; y--) {
-        setPixel(FIELD_RIGHT, y, wallColor(distance++));
+        setPixel(x, FIELD_BOTTOM, color);
     }
 }
 
@@ -919,18 +891,15 @@ void drawPanel()
         }
     }
 
-    // Level number, blinking for a moment after it goes up.
+    // Level number.
     CRGB color = levelColor();
-    if (!levelFlashLeft || (levelFlashLeft / 10) % 2 == 0) {
-        CRGB digitColor = levelFlashLeft ? CRGB(255, 255, 255) : color;
-        uint8_t shown = level > 99 ? 99 : level;
-        if (shown >= 10) {
-            int8_t x = PANEL_LEFT + (PANEL_WIDTH - 7) / 2;
-            drawDigit(shown / 10, x, LEVEL_TOP, digitColor);
-            drawDigit(shown % 10, x + 4, LEVEL_TOP, digitColor);
-        } else {
-            drawDigit(shown, PANEL_LEFT + (PANEL_WIDTH - 3) / 2, LEVEL_TOP, digitColor);
-        }
+    uint8_t shown = level > 99 ? 99 : level;
+    if (shown >= 10) {
+        int8_t x = PANEL_LEFT + (PANEL_WIDTH - 7) / 2;
+        drawDigit(shown / 10, x, LEVEL_TOP, color);
+        drawDigit(shown % 10, x + 4, LEVEL_TOP, color);
+    } else {
+        drawDigit(shown, PANEL_LEFT + (PANEL_WIDTH - 3) / 2, LEVEL_TOP, color);
     }
 
     // Lines toward the next level, filling up from the bottom like a little well.
