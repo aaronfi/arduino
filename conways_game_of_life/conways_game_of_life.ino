@@ -10,7 +10,7 @@ static_assert(WIDTH == 32, "each board row is stored as the bits of one uint32_t
 static_assert(WIDTH * HEIGHT == NUM_LEDS, "board size must match the LED panel");
 
 const int MAX_GENERATIONS = 2000;         // gives up on runs that never settle into a detectable cycle
-const int SHOWCASE_GENERATIONS = 125;     // how long to keep showing a board once it starts cycling
+const int SHOWCASE_GENERATIONS = 30;      // how long to keep showing a board once it starts cycling
 const uint8_t HISTORY_LENGTH = 64;        // longest detectable cycle period; costs 4 bytes of RAM each
 const uint8_t FRAMES_PER_GENERATION = 6;  // the color animation runs this many times faster than the game
 const uint8_t COLOR_SCROLL_MS = 8;        // milliseconds per step of the scrolling rainbow
