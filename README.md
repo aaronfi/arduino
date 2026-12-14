@@ -23,6 +23,7 @@ The folder is laid out as an Arduino sketchbook. Point the Arduino IDE's sketchb
 | `rainbow_with_beats/` | Rainbow whose offset pulses to two sine-wave beats |
 | `sweeping_glitter/` | A colored dot sweeping back and forth with fading trails |
 | `tetris/` | A computer player plays Tetris, speeding up until the stack overflows, then starts over |
+| `tetris_of_life/` | Conway's Game of Life and Tetris taking turns forever, each starting from where the other left off |
 | `three_spinning_spotlights/` | Red, green, and blue spotlights orbiting and blending |
 | `libraries/config/` | `config.h`, which defines `NUM_LEDS` (1024) for every sketch and library |
 | `libraries/CustomCRGBArray/` | Maps (x, y) pixel positions to the panel's wiring order (see below) |
@@ -110,6 +111,33 @@ seconds a new game starts. A game usually lasts 3 to 5 minutes.
   cleared four at a time.
 - **Random seed:** taken from noise on analog pin A0, which should be left unconnected.
 
+## Tetris of Life
+
+The two games above, taking turns forever. The code for each game is a copy of its sketch, in
+`life.h` and `tetris.h`, wrapped in a namespace and changed to run one frame at a time.
+`tetris_of_life.ino` runs the turns and the transitions between them.
+
+- **Life to Tetris:** when a Life run ends, its live cells fall with gravity (about 0.75 seconds
+  from the top) while the Tetris walls and side panel fade in. Cells above the well stack up in
+  the column beneath them, two to a pixel row, so every four cells fill one block. A partly filled
+  block is completed, and cells in a wall fall into the column next to it. Cells above the side
+  panel fall off the bottom of the display. Each column of blocks then takes the piece color
+  closest to its rainbow color, and the game begins on top of them. If the fallen blocks complete a
+  row, it's cleared before the first piece appears.
+- **Tetris to Life:** when the stack overflows, it blinks, then holds still for a moment. Every lit
+  pixel on that final screen becomes a live cell, including the walls, the next piece, the level
+  number, and the meter. The colors fade into Life's rainbow over a second, then Life starts.
+- **Changes from the standalone games:** only the very first Life run, at power-on, starts from a
+  random board. Tetris levels go up every 4 rows instead of every 10, so a game lasts about 2
+  minutes instead of 3 to 5, with the same player and speed table. The lines meter shows 2 pixels
+  per row. There's no outline showing where the falling piece will land. Tetris runs at the same
+  brightness as Life (5 instead of 25). If the two settings are ever made different, the brightness
+  eases between them during the transitions.
+- **Tuning knobs:** the transition constants at the top of `tetris_of_life.ino` (`FALL_GRAVITY`,
+  `FADE_IN_MS`, `SETTLE_MS`, `MAX_PILE_ROWS`, `FADE_TO_LIFE_MS`), plus each game's own constants
+  in `life.h` and `tetris.h`. After changing them, run `test/run_host_tests.sh tetris_of_life`. It
+  simulates 60 full turns of each game in a couple of seconds and prints how long they last.
+
 ## Testing
 
 Everything under `test/` runs from the command line. None of it needs the Arduino IDE or the
@@ -151,6 +179,10 @@ C++ compiler, so logic can be checked in seconds without uploading anything.
   prediction matches a full tick-by-tick simulation. It then plays 200 games and checks that they
   last a reasonable time, rarely end in the slow early levels, and mostly clear four rows at a
   time from a half-full well.
+- `tetris_of_life_test.cpp` checks where fallen cells land and the blocks they make, that Life
+  starts from exactly the final Tetris screen, and that there's no landing outline. It then runs
+  the whole show through 60 turns of each game, checking that it never stalls and that Tetris
+  games last about 2 minutes.
 
 To test another sketch, create `test/host/<sketch>_test.cpp`, `#include "<sketch>/<sketch>.ino"`,
 and call its functions directly. The runner picks up any `*_test.cpp` file automatically.
